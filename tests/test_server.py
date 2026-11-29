@@ -137,6 +137,32 @@ def test_refuses_open_unauthenticated_bind():
     check_exposure(ServerConfig(host="0.0.0.0", allow_unauthenticated=True), key_present=False)
 
 
+def test_refuses_short_api_key_on_open_bind():
+    from freewidth.engine.config import ServerConfig
+    from freewidth.engine.server import check_exposure
+
+    with pytest.raises(SystemExit):
+        check_exposure(ServerConfig(host="0.0.0.0"), key_present=True, key_chars=6)
+    check_exposure(ServerConfig(host="0.0.0.0"), key_present=True, key_chars=64)
+    check_exposure(ServerConfig(), key_present=True, key_chars=6)            # loopback: allowed
+
+
+@pytest.mark.parametrize("override", [
+    {"name": "sc", "sc_n": "500"}, {"name": "sc", "sc_n": 500.0}, {"max_width": "400"},
+    {"width": "100"}, {"max_waves": "16"}, {"max_waves": 16.0},
+    {"verify_wait_s": 1e308}, {"verify_wait_s": "Infinity"}, {"tau": "NaN"}])
+def test_limits_cannot_be_bypassed_with_strings_floats_or_infinity(client, override):
+    r = client.post("/v1/chat/completions", json={
+        "messages": [{"role": "user", "content": "x"}], "freewidth": override})
+    assert r.status_code == 400, (override, r.status_code, r.text)
+
+
+def test_non_string_content_parts_are_a_client_error(client):
+    r = client.post("/v1/chat/completions", json={
+        "messages": [{"role": "user", "content": [{"type": "text", "text": {"a": 1}}]}]})
+    assert r.status_code == 400
+
+
 def test_multi_turn_folding():
     from freewidth.engine.server import ChatMessage, split_messages
 

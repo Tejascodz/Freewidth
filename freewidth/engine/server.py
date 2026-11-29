@@ -36,9 +36,10 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ..logs import get_logger
+from .config import PolicyConfig
 from .core import DeadlineExceeded, Engine
 
 log = get_logger("server")
@@ -74,7 +75,10 @@ def _text(content: Any) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):  # OpenAI content parts
-        return "\n".join(p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text")
+        parts = [p.get("text", "") for p in content if isinstance(p, dict) and p.get("type") == "text"]
+        if not all(isinstance(t, str) for t in parts):
+            raise ValueError("text content parts must be strings")
+        return "\n".join(parts)
     return str(content or "")
 
 
@@ -91,6 +95,7 @@ def split_messages(messages: list[ChatMessage]) -> tuple[str | None, str]:
 
 
 _RID = re.compile(r"[A-Za-z0-9._-]{1,64}")
+MIN_KEY_CHARS = 16
 _SAMPLE_KEYS = ("sc_n", "width", "max_width")
 
 
@@ -103,23 +108,38 @@ def is_loopback(host: str) -> bool:
         return False
 
 
-def check_exposure(cfg, key_present: bool) -> None:
-    """Refuse to serve an unauthenticated engine on a reachable interface by accident."""
-    if not key_present and not is_loopback(cfg.host) and not cfg.allow_unauthenticated:
+def check_exposure(cfg, key_present: bool, key_chars: int | None = None) -> None:
+    """Refuse to serve an unauthenticated or weakly keyed engine on a reachable interface."""
+    if is_loopback(cfg.host):
+        return
+    if not key_present and not cfg.allow_unauthenticated:
         raise SystemExit(
             f"refusing to listen on {cfg.host} without an API key: set {cfg.api_key_env}, "
             "bind to 127.0.0.1, or pass --insecure-no-auth if this network is trusted")
+    if key_present and key_chars is not None and key_chars < MIN_KEY_CHARS:
+        raise SystemExit(f"refusing to listen on {cfg.host} with a {key_chars}-character API key; use at least "
+                         f"{MIN_KEY_CHARS} random characters (for example `openssl rand -hex 32`)")
 
 
-def enforce_limits(cfg, overrides: dict) -> None:
-    """Server-side caps on what one request may ask the engine to do."""
+def enforce_limits(cfg, overrides: dict, base_policy: PolicyConfig | None = None) -> None:
+    """Server-side caps on what one request may ask the engine to do.
+
+    Values are checked after validation, so `"500"` or `500.0` is capped exactly like `500`."""
+    pol_ov = {k: v for k, v in overrides.items() if k in PolicyConfig.model_fields}
+    try:
+        pol = PolicyConfig.model_validate({**(base_policy or PolicyConfig()).model_dump(), **pol_ov})
+    except ValidationError as e:
+        raise HTTPException(status_code=400, detail="invalid freewidth options: " + "; ".join(
+            f"{'.'.join(map(str, err['loc']))}: {err['msg']}" for err in e.errors())) from None
     for k in _SAMPLE_KEYS:
-        v = overrides.get(k)
-        if isinstance(v, int) and not isinstance(v, bool) and v > cfg.max_samples:
+        v = getattr(pol, k)
+        if k in pol_ov and isinstance(v, int) and v > cfg.max_samples:
             raise HTTPException(status_code=400, detail=f"{k} exceeds this server's limit ({cfg.max_samples})")
-    v = overrides.get("max_waves")
-    if isinstance(v, int) and v > cfg.max_waves:
+    if "max_waves" in pol_ov and pol.max_waves > cfg.max_waves:
         raise HTTPException(status_code=400, detail=f"max_waves exceeds this server's limit ({cfg.max_waves})")
+    if "verify_wait_s" in pol_ov and pol.verify_wait_s > cfg.request_timeout_s:
+        raise HTTPException(status_code=400,
+                            detail=f"verify_wait_s exceeds this server's request timeout ({cfg.request_timeout_s} s)")
     v = overrides.get("max_new_tokens")
     if isinstance(v, int) and v > cfg.max_new_tokens:
         raise HTTPException(status_code=400,
@@ -216,7 +236,7 @@ def create_app(engine: Engine) -> FastAPI:
                      ("max_new_tokens", req.max_completion_tokens or req.max_tokens)):
             if v is not None:
                 overrides[k] = v
-        enforce_limits(cfg, overrides)
+        enforce_limits(cfg, overrides, engine.cfg.policy)
         if state["pending"] >= cfg.max_queue:
             engine.metrics.inc("rejected_total", 1, {"reason": "queue_full"}, help="Rejected requests")
             raise HTTPException(status_code=503, detail="server busy: queue full", headers={"Retry-After": "5"})
@@ -287,7 +307,8 @@ def serve(config_path: str, host: str | None = None, port: int | None = None,
         scfg.host = host
     if insecure_no_auth:
         scfg.allow_unauthenticated = True
-    check_exposure(scfg, bool(os.environ.get(scfg.api_key_env)))   # before loading any model
+    key = os.environ.get(scfg.api_key_env) or ""
+    check_exposure(scfg, bool(key), len(key))   # before loading any model
     setup_logging(log_level or engine.cfg.log_level, engine.cfg.log_json or bool(log_json))
     engine.load()
     app = create_app(engine)
