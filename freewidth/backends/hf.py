@@ -52,7 +52,7 @@ class HFBackend(Backend):
                  dtype: str = "float16", load_in_4bit: bool = False,
                  enable_thinking: bool | None = False, trust_remote_code: bool = False,
                  attn_implementation: str | None = None, answer_tokens: int = 64,
-                 revision: str | None = None, **_):
+                 revision: str | None = None, use_safetensors: bool = True, **_):
         import torch
         from transformers import AutoTokenizer
 
@@ -72,7 +72,9 @@ class HFBackend(Backend):
             self.tok.pad_token = self.tok.eos_token
         self.tok.padding_side = "left"
         torch_dtype = getattr(torch, dtype) if dtype != "auto" else "auto"
-        kw = dict(trust_remote_code=trust_remote_code, dtype=torch_dtype, revision=revision)
+        # safetensors only by default: pickle-based .bin checkpoints can execute code when loaded
+        kw = dict(trust_remote_code=trust_remote_code, dtype=torch_dtype, revision=revision,
+                  use_safetensors=use_safetensors)
         if attn_implementation:
             kw["attn_implementation"] = attn_implementation
         if load_in_4bit:

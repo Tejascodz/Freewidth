@@ -11,7 +11,8 @@ CONFIG=${CONFIG:-configs/atlas_t4.yaml}
 pip install -q -r requirements-gpu.txt bitsandbytes
 nvidia-smi -L
 mkdir -p "$OUT"
-LEFT=$(python -c "import time; print(round($SESSION_HOURS - (time.time() - $START) / 3600 - 0.15, 2))")
+case "$SESSION_HOURS" in ""|*[!0-9.]*) echo "SESSION_HOURS must be a number of hours" >&2; exit 2;; esac
+LEFT=$(python -c "import sys, time; print(round(float(sys.argv[1]) - (time.time() - float(sys.argv[2])) / 3600 - 0.15, 2))" "$SESSION_HOURS" "$START")
 echo "time budget per worker: $LEFT h"
 python -m freewidth atlas collect --config "$CONFIG" --device cuda:0 --shard 0/2 \
   --out "$OUT" --max-hours "$LEFT" > "$OUT.gpu0.log" 2>&1 &

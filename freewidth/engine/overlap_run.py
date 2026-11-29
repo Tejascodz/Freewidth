@@ -169,7 +169,8 @@ def _run_live(engine, res, pol, smp, sys_prompt, user, question, rng, deadline):
         if accepted is None and state["big_thread"] is None:
             # wave over: give in-flight verifications a bounded chance to land, then look again
             t_wait = time.perf_counter()
-            while state["pending"] > 0 and time.perf_counter() - t_wait < pol.verify_wait_s:
+            while (state["pending"] > 0 and time.perf_counter() - t_wait < pol.verify_wait_s
+                   and (deadline is None or time.time() < deadline)):
                 time.sleep(0.05)
             poll()
             d = ctrl.end_of_wave()

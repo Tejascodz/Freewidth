@@ -16,7 +16,8 @@ POLICIES=${POLICIES:-overlap,big_sc2,repair}
 LIMIT=${LIMIT:-300}
 pip install -q -r requirements-gpu.txt
 python -m freewidth calibrate --config "$CONFIG" 2>&1 | grep -E "free width|calibrat|Error"
-LEFT=$(python -c "import time; print(round($SESSION_HOURS - (time.time() - $START) / 3600, 2))")
+case "$SESSION_HOURS" in ""|*[!0-9.]*) echo "SESSION_HOURS must be a number of hours" >&2; exit 2;; esac
+LEFT=$(python -c "import sys, time; print(round(float(sys.argv[1]) - (time.time() - float(sys.argv[2])) / 3600, 2))" "$SESSION_HOURS" "$START")
 echo "time budget for the benchmark: $LEFT h"
 python -m freewidth bench --config "$CONFIG" --dataset gsm8k --limit "$LIMIT" \
   --policies "$POLICIES" --out "$OUT" --max-hours "$LEFT" 2>&1 | grep --line-buffered -E "progress|policy done|replica|budget|skipped|Error|Traceback"

@@ -25,7 +25,7 @@ class ModelEntry(BaseModel):
 
 
 class PolicyConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     name: Literal["freewidth", "hwave", "sc", "single", "overlap", "repair", "big_sc", "big_sc2"] = "freewidth"
     tau: float = Field(0.9, gt=0.5, lt=1.0)
     max_waves: int = Field(2, ge=1, le=16)
@@ -63,7 +63,7 @@ class PolicyConfig(BaseModel):
 
 
 class SamplingConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     temperature: float = Field(0.7, ge=0.0, le=2.0)
     top_p: float = Field(1.0, gt=0.0, le=1.0)
     max_new_tokens: int = Field(1024, ge=1, le=32768)

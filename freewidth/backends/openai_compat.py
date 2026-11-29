@@ -19,6 +19,18 @@ from ..costs import ModelSpec
 from .base import Backend, GenResult
 
 _LOOPBACK = {"localhost", "127.0.0.1", "::1"}
+_MAX_RESPONSE_BYTES = 64 * 1024 * 1024
+_MAX_RETRY_AFTER_S = 120.0
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect would resend the Authorization header to wherever it points; refuse instead."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, f"redirect to {newurl} refused", headers, fp)
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 def _check_base_url(url: str, sends_key: bool, allow_insecure_http: bool) -> str:
@@ -71,12 +83,16 @@ class OpenAICompatBackend(Backend):
             self._last_call = time.time()
             req = urllib.request.Request(url, data=data, headers=headers, method="POST")
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as r:  # nosec B310: scheme checked in _check_base_url
-                    return json.loads(r.read().decode())
+                with _OPENER.open(req, timeout=self.timeout) as r:  # nosec B310: scheme checked in _check_base_url
+                    raw = r.read(_MAX_RESPONSE_BYTES + 1)
+                    if len(raw) > _MAX_RESPONSE_BYTES:
+                        raise RuntimeError(f"{self.tag}: response larger than {_MAX_RESPONSE_BYTES} bytes")
+                    return json.loads(raw.decode())
             except urllib.error.HTTPError as e:
                 if e.code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
                     ra = e.headers.get("Retry-After") if e.headers else None
-                    time.sleep(float(ra) if ra and ra.replace(".", "").isdigit() else delay)
+                    wait_s = float(ra) if ra and ra.replace(".", "", 1).isdigit() else delay
+                    time.sleep(min(wait_s, _MAX_RETRY_AFTER_S))
                     delay = min(delay * 2, 120) * (1 + 0.1 * random.random())
                     continue
                 body = e.read().decode(errors="replace")[:500]

@@ -80,3 +80,37 @@ def test_hf_seed_touches_only_its_own_gpu():
     b.device = "cuda:0"
     b._seed(9)
     assert calls == [("cuda:1", 7), ("cuda:0", 9)]      # never a process-wide reseed
+
+
+def test_remote_backend_refuses_redirects_so_the_key_is_never_forwarded():
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    seen = []
+
+    class H(BaseHTTPRequestHandler):
+        def do_POST(self):  # noqa: N802
+            seen.append((self.path, self.headers.get("Authorization")))
+            if self.path.startswith("/v1/"):
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/stolen")
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        def log_message(self, *a):
+            pass
+
+    srv = HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        from freewidth.backends.openai_compat import OpenAICompatBackend
+
+        b = OpenAICompatBackend("r", "m", f"http://127.0.0.1:{srv.server_port}/v1", max_retries=0)
+        with pytest.raises(RuntimeError, match="302"):
+            b._post({"x": 1})
+        assert [p for p, _ in seen] == ["/v1/chat/completions"]   # the redirect target was never contacted
+    finally:
+        srv.shutdown()

@@ -2,6 +2,10 @@
 
 All notable changes to this project. Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## 0.8.2
+- Security: request limits are enforced on validated values (string and float numbers can no longer exceed `max_samples` or `max_waves`); NaN and infinity are rejected; `verify_wait_s` is capped by the request timeout and the end-of-wave wait respects the deadline; malformed content parts return 400.
+- Security: non-loopback binds refuse API keys shorter than 16 characters; the remote backend refuses redirects and bounds response size and `Retry-After`; Hugging Face weights load from safetensors only by default; the Kaggle scripts validate `SESSION_HOURS`.
+
 ## 0.8.1
 - README: summary figure, headline numbers and an overview diagram of `overlap`; `scripts/make_figures.py` regenerates all result figures.
 
